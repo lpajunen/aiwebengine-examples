@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR reviewer</title>
+    <link rel="stylesheet" href="/engine/engine.css" />
+    <script src="/engine/engine.js" defer></script>
+    <style>
+      /* The engine's stylesheet supplies tokens, controls, buttons and the
+         menu; this is only what the page adds, against the same --aw-*
+         properties so it follows the engine's look and dark mode. */
+      body {
+        padding: var(--aw-space-5) var(--aw-space-4) 4rem;
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+      }
+      h1 {
+        padding-right: 3rem;
+        margin-bottom: var(--aw-space-1);
+      }
+      .sub {
+        color: var(--aw-color-muted);
+        margin: 0 0 var(--aw-space-5);
+      }
+      section {
+        background: var(--aw-color-surface);
+        border: 1px solid var(--aw-color-border);
+        border-radius: var(--aw-radius-lg);
+        box-shadow: var(--aw-shadow);
+        padding: var(--aw-space-4);
+        margin-bottom: var(--aw-space-4);
+      }
+      h2 {
+        margin-top: 0;
+        font-size: 0.8rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--aw-color-muted);
+      }
+      textarea {
+        min-height: 100px;
+        resize: vertical;
+        font-family: var(--aw-font-mono);
+        font-size: 0.85rem;
+      }
+      .row {
+        display: flex;
+        gap: var(--aw-space-2);
+        align-items: center;
+        flex-wrap: wrap;
+        margin-top: var(--aw-space-3);
+      }
+      .status {
+        color: var(--aw-color-muted);
+        font-size: 0.85rem;
+        margin: 0;
+      }
+      .status.error {
+        color: var(--aw-color-danger);
+      }
+      ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .changes li {
+        border-top: 1px solid var(--aw-color-border);
+        padding: var(--aw-space-2) 0;
+      }
+      .changes li:first-child {
+        border-top: 0;
+        padding-top: 0;
+      }
+      .when {
+        color: var(--aw-color-muted);
+        font-size: 0.85rem;
+      }
+      .empty {
+        color: var(--aw-color-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <aw-account-menu>
+      <a id="token-link" href="#" hidden>GitHub token</a>
+      <a id="grant-link" href="#" hidden>Permissions</a>
+    </aw-account-menu>
+    <main>
+      <h1>PR reviewer</h1>
+      <p class="sub">
+        Brings the pull requests waiting for you to your agent inbox: your own
+        to merge once their checks pass, other people's to approve or send
+        back. Nothing happens on GitHub until you answer there.
+      </p>
+
+      <p id="notice" class="aw-notice aw-notice--warn" hidden></p>
+
+      <section>
+        <h2>Settings</h2>
+        <label for="repos"
+          >Repositories, one per line, at most 5: <code>owner/name</code> or
+          the repository's GitHub URL. Your token needs Pull requests and
+          Contents read and write on them, and Commit statuses read.</label
+        >
+        <textarea id="repos" spellcheck="false"></textarea>
+        <div class="row">
+          <button id="save">Save</button>
+          <button id="run-now" class="aw-button--secondary">Look now</button>
+          <span id="save-status" class="status"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>Waiting for your answer</h2>
+        <ul id="waiting" class="changes">
+          <li class="empty">Loading…</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Done on GitHub</h2>
+        <ul id="done" class="changes"></ul>
+      </section>
+
+      <p id="run-status" class="status"></p>
+    </main>
+    <script src="/pr-reviewer/app.js"></script>
+  </body>
+</html>

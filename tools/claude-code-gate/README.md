@@ -3,17 +3,17 @@
 Approve what Claude Code wants to do from your Decision Queue, wherever you
 are, instead of at the terminal.
 
-When Claude Code would ask for permission (to run a command, edit a file,
-call a tool), this hook posts a card to your queue: the command, or the edit
-as a diff, with what Claude said just before asking. You answer **Allow**, or
+Before Claude Code runs a command you chose to gate, such as `git push`, this
+hook posts a card to your queue: the command, or an edit as a diff, with what
+Claude said just before asking. You answer **Allow**, or
 **Deny** with a note for Claude ("run the tests first"), and Claude carries
 on. Ask on the card ("What does this do?") is answered from the request.
 
 With no answer before the timeout (5 minutes), the card is withdrawn and
-Claude Code asks in the terminal as usual. Nothing is ever allowed without an
+Claude Code asks in the terminal. The gate never allows anything without an
 answer.
 
-It is an agent outside the engine: one file, Node 18 or later, no
+It is an agent outside the engine: one file, Node 18.3 or later, no
 dependencies. It calls the queue's agent API (`POST /api/cards`,
 `GET /api/events`, `DELETE /api/cards/:id`) with a connection token.
 
@@ -38,14 +38,16 @@ dependencies. It calls the queue's agent API (`POST /api/cards`,
    ```json
    {
      "hooks": {
-       "PermissionRequest": [
+       "PreToolUse": [
          {
-           "matcher": "*",
+           "matcher": "Bash",
            "hooks": [
              {
                "type": "command",
-               "command": "node /path/to/gate.mjs",
-               "timeout": 330
+               "if": "Bash(git push *)",
+               "command": "node /path/to/gate.mjs --only 'git push'",
+               "timeout": 330,
+               "onFailure": "block"
              }
            ]
          }
@@ -54,9 +56,24 @@ dependencies. It calls the queue's agent API (`POST /api/cards`,
    }
    ```
 
-   Keep `timeout` (seconds) longer than the gate's own wait, so the gate
-   withdraws its card before Claude Code stops it. `"matcher": "Bash"` gates
-   only commands.
+   Add one entry to the inner `hooks` list per command to gate: `if` takes a
+   single rule. `--only` repeats it because Claude Code also runs the hook
+   for commands it cannot fully read, such as those with `$VAR`. A command
+   that matches two entries posts two cards, and a Deny on either stops it.
+
+   `onFailure` (Claude Code 2.1.295 or later) stops the command if the hook
+   crashes or times out; otherwise it would go ahead. Keep `timeout`
+   (seconds) longer than the gate's own wait, so the gate withdraws its card
+   before Claude Code stops it.
+
+**Ask rules still ask.** An Allow from the queue does not override a
+`permissions.ask` rule for the same command: the terminal asks as well.
+Remove the rule to let the queue's Allow be enough. The gate asks in the
+terminal itself when the queue gives no answer.
+
+**Not `PermissionRequest`.** The gate also answers that event, but it does not
+hold the call: another approval can come first, and a later Deny in the queue
+then stops nothing.
 
 ## Use it
 

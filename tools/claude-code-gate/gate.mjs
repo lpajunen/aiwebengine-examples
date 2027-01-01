@@ -1,19 +1,25 @@
 #!/usr/bin/env node
 // @ts-check
-// Approval gate for Claude Code: a PermissionRequest hook that asks you in
-// your Decision Queue instead of the terminal.
+// Approval gate for Claude Code: a hook that asks you in your Decision Queue.
 //
-// When Claude Code would ask for permission (to run a command, edit a file,
-// call a tool), this hook posts a card to your queue with what it wants to
-// do: the command, or the edit as a diff. You answer Allow or Deny (with a
-// note for Claude, if you like) from your phone or anywhere else, and the
-// hook hands the answer back. With no answer before the timeout, the card is
-// withdrawn and Claude Code asks in the terminal as usual.
+// It posts a card to your queue with what Claude Code wants to do: the
+// command, or the edit as a diff. You answer Allow or Deny (with a note for
+// Claude, if you like) from your phone or anywhere else, and the hook hands
+// the answer back. With no answer before the timeout, the card is withdrawn
+// and Claude Code is told to ask in the terminal.
+//
+// As a PreToolUse hook it holds the call until you answer. As a
+// PermissionRequest hook it does not: another approval can come first and
+// the call runs while the card is still open.
+//
+// Arguments:
+//   --only "git push"  (PreToolUse) ask only about commands holding these
+//                      words in this order; may be repeated
 //
 // It is an agent outside the engine: one connection token, `POST
 // /api/cards`, and `GET /api/events` polled for the answer (see "Agents
 // outside the engine" in aiwebengine-dev's docs/guides/agent-inbox.md).
-// Node 18 or later; no dependencies. README.md says how to set it up.
+// Node 18.3 or later; no dependencies. README.md says how to set it up.
 //
 // Configuration, from the environment:
 //   DQ_URL           the queue (default https://decisionqueue.com)
@@ -28,6 +34,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
 const CONFIG_DIR = join(homedir(), ".config", "decision-queue");
 const STATE_FILE = join(CONFIG_DIR, "claude-code-gate.json");
@@ -322,8 +329,55 @@ export function answerIn(events, id, before = null) {
   return answer;
 }
 
+/**
+ * Whether a request is one to ask about: any, when `only` is empty; else a
+ * command holding the words of one of its phrases, in order. It errs towards
+ * asking ("git -C x push" matches "git push", and so does a mention of it).
+ *
+ * @param {HookInput} input
+ * @param {string[]} only
+ */
+export function concerns(input, only) {
+  if (only.length === 0) return true;
+  const words = String(input.tool_input?.command ?? "").match(/[\w-]+/g) ?? [];
+  return only.some((phrase) => {
+    let from = 0;
+    return phrase
+      .trim()
+      .split(/\s+/)
+      .every((word) => {
+        const at = words.indexOf(word, from);
+        from = at + 1;
+        return at !== -1;
+      });
+  });
+}
+
+/** What a PreToolUse hook prints to have Claude Code ask in the terminal. */
+export function askOutput() {
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "ask",
+      permissionDecisionReason: "No answer from the Decision Queue.",
+    },
+  };
+}
+
 /** What the hook prints for Claude Code. */
-export function decisionOutput(answer) {
+export function decisionOutput(answer, event = "PermissionRequest") {
+  if (event === "PreToolUse") {
+    const allowed = answer.optionId === ALLOW;
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: allowed ? "allow" : "deny",
+        permissionDecisionReason: allowed
+          ? "Allowed in the Decision Queue."
+          : denial(answer),
+      },
+    };
+  }
   if (answer.optionId === ALLOW) {
     return {
       hookSpecificOutput: {
@@ -332,18 +386,19 @@ export function decisionOutput(answer) {
       },
     };
   }
-  const note = String(answer.instruction ?? "").trim();
   return {
     hookSpecificOutput: {
       hookEventName: "PermissionRequest",
-      decision: {
-        behavior: "deny",
-        message: note
-          ? `Denied in the Decision Queue: ${note}`
-          : "Denied in the Decision Queue.",
-      },
+      decision: { behavior: "deny", message: denial(answer) },
     },
   };
+}
+
+function denial(answer) {
+  const note = String(answer.instruction ?? "").trim();
+  return note
+    ? `Denied in the Decision Queue: ${note}`
+    : "Denied in the Decision Queue.";
 }
 
 // ============================================================================
@@ -421,17 +476,36 @@ function say(text) {
 }
 
 /**
- * The hook: read the request, post the card, wait for the answer. Prints
- * nothing (so Claude Code asks in the terminal) when it is off, not set up,
- * muted, unanswered or failing.
+ * The hook: what to print for a request, or null for nothing. When the gate
+ * is off, not set up, muted, unanswered or failing, the terminal asks: a
+ * PermissionRequest hook prints nothing for that, but a PreToolUse hook has
+ * to say so, since its silence could let the call run unasked.
+ *
+ * @param {HookInput} input
+ * @param {Record<string, string | undefined>} env
+ * @param {string[]} [only] see `concerns`
+ */
+export async function run(input, env, only = []) {
+  const event = input.hook_event_name || "PermissionRequest";
+  if (event !== "PermissionRequest" && event !== "PreToolUse") return null;
+  if (!concerns(input, only)) return null;
+  let answer = null;
+  try {
+    answer = await askQueue(input, env);
+  } catch (e) {
+    say(`${e instanceof Error ? e.message : e}; asking here`);
+  }
+  if (answer) return decisionOutput(answer, event);
+  return event === "PreToolUse" ? askOutput() : null;
+}
+
+/**
+ * Posts the card and waits: the person's decision, or null without one.
  *
  * @param {HookInput} input
  * @param {Record<string, string | undefined>} env
  */
-export async function run(input, env) {
-  if (input.hook_event_name && input.hook_event_name !== "PermissionRequest") {
-    return null;
-  }
+async function askQueue(input, env) {
   if (env.DQ_GATE === "off") return null;
   const token = tokenFrom(env);
   if (!token) {
@@ -510,7 +584,7 @@ export async function run(input, env) {
     say("no answer in the queue; asking here");
     return null;
   }
-  return decisionOutput(answer);
+  return answer;
 }
 
 async function main() {
@@ -520,15 +594,16 @@ async function main() {
   try {
     input = JSON.parse(raw || "{}");
   } catch {
-    say("the hook's input was not JSON; asking here");
+    // A failure, so that `"onFailure": "block"` applies.
+    say("the hook's input was not JSON");
+    process.exitCode = 1;
     return;
   }
-  try {
-    const out = await run(input, process.env);
-    if (out) process.stdout.write(JSON.stringify(out));
-  } catch (e) {
-    say(`${e instanceof Error ? e.message : e}; asking here`);
-  }
+  const { values } = parseArgs({
+    options: { only: { type: "string", multiple: true } },
+  });
+  const out = await run(input, process.env, values.only ?? []);
+  if (out) process.stdout.write(JSON.stringify(out));
 }
 
 if (

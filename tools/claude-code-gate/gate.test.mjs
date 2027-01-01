@@ -225,9 +225,66 @@ test("off, or without a token, it posts nothing", async () => {
   assert.equal(await gate.run(BASH, {}), null);
   assert.equal(
     await gate.run(
-      { ...BASH, hook_event_name: "PreToolUse" },
+      { ...BASH, hook_event_name: "PostToolUse" },
       { DQ_TOKEN: "x" },
     ),
     null,
   );
+});
+
+const PRE = { ...BASH, hook_event_name: "PreToolUse" };
+
+test("before a tool runs, the answer is a permission decision", async () => {
+  for (const [answer, decision, reason] of [
+    [{ optionId: "allow" }, "allow", "Allowed in the Decision Queue."],
+    [
+      { optionId: "deny", instruction: "not on main" },
+      "deny",
+      "Denied in the Decision Queue: not on main",
+    ],
+  ]) {
+    const q = await stubQueue(answer, 0);
+    try {
+      const out = await gate.run(PRE, { DQ_URL: q.url, DQ_TOKEN: "x" }, [
+        "git push",
+      ]);
+      assert.deepEqual(out?.hookSpecificOutput, {
+        hookEventName: "PreToolUse",
+        permissionDecision: decision,
+        permissionDecisionReason: reason,
+      });
+    } finally {
+      q.close();
+    }
+  }
+});
+
+test("before a tool runs, no answer or a failure asks, never allows", async () => {
+  const q = await stubQueue(null, 0);
+  try {
+    const env = { DQ_URL: q.url, DQ_TOKEN: "x", DQ_GATE_TIMEOUT: "10" };
+    assert.deepEqual(await gate.run(PRE, env), gate.askOutput());
+    assert.equal(q.seen.deleted, q.seen.posted.id);
+  } finally {
+    q.close();
+  }
+  for (const env of [
+    { DQ_GATE: "off", DQ_TOKEN: "x" },
+    {},
+    { DQ_URL: "http://127.0.0.1:1", DQ_TOKEN: "x" },
+  ]) {
+    assert.deepEqual(await gate.run(PRE, env), gate.askOutput());
+  }
+});
+
+test("--only leaves other commands alone", async () => {
+  const about = (command) =>
+    gate.concerns({ tool_input: { command } }, ["git push", "gh pr create"]);
+  assert.ok(about("make verify && git push -u origin x"));
+  assert.ok(about("git -C /work/acme push"));
+  assert.ok(about("gh pr create --fill"));
+  assert.ok(!about("echo $HOME"));
+  assert.ok(!about("git status"));
+  const other = { ...PRE, tool_input: { command: "echo $HOME" } };
+  assert.equal(await gate.run(other, { DQ_TOKEN: "x" }, ["git push"]), null);
 });
